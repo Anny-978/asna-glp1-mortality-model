@@ -1,0 +1,9 @@
+# Competition data is not redistributed
+data/*.csv
+*.csv
+!requirements.txt
+outputs/
+__pycache__/
+*.pyc
+.DS_Store
+.ipynb_checkpoints/

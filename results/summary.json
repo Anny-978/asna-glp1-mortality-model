@@ -1,0 +1,21 @@
+{
+  "n_train": 10000,
+  "n_test": 10000,
+  "deaths": 162,
+  "death_rate": 0.0162,
+  "cv": "5-fold stratified, repeated 3x",
+  "final_features": [
+    "age",
+    "bmi",
+    "smoker",
+    "male",
+    "glp1",
+    "glp1_years",
+    "health"
+  ],
+  "final_auc": 0.8689,
+  "final_log_loss": 0.06668,
+  "baseline_log_loss": 0.08286,
+  "glp1_coefficient": -0.0415,
+  "test_mean_prediction": 0.0167
+}

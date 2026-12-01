@@ -1,0 +1,62 @@
+"""Loading and cleaning. One function cleans both train and test so they are treated identically."""
+from pathlib import Path
+
+import pandas as pd
+
+RENAME = {
+    "ID": "id", "Age": "age", "Sex": "sex", "Smoker Status": "smoker",
+    "BMI": "bmi", "Health Status": "health", "GLP-1": "glp1",
+    "GLP-1 Duration in Years": "glp1_years", "Province": "province",
+    "Face Amount": "face_amount", "Death Flag": "death_flag", "Usage": "usage",
+}
+
+# Provinces with very few policyholders are merged so the model is not fitting noise.
+REGION = {
+    "Yukon": "Territories", "Nunavut": "Territories", "Northwest Territories": "Territories",
+    "Prince Edward Island": "Atlantic", "Newfoundland & Labrador": "Atlantic",
+    "Nova Scotia": "Atlantic", "New Brunswick": "Atlantic",
+}
+
+HEALTH_ORDER = ["Excellent", "Good", "Fair", "Poor"]
+
+
+def load_raw(data_dir: Path):
+    train = pd.read_csv(data_dir / "train.csv", encoding="utf-8-sig")
+    test = pd.read_csv(data_dir / "test.csv", encoding="utf-8-sig")
+    return train, test
+
+
+def clean(df: pd.DataFrame) -> pd.DataFrame:
+    df = df.rename(columns=lambda c: RENAME.get(c.strip(), c)).copy()
+
+    for col in ["sex", "smoker", "health", "province", "face_amount"]:
+        df[col] = df[col].astype(str).str.strip()
+
+    df["face_amount"] = df["face_amount"].str.replace(r"[$,]", "", regex=True).astype(float)
+    # Blank duration occurs only for non-users, so it means "0 years on GLP-1".
+    df["glp1_years"] = df["glp1_years"].fillna(0.0)
+    df["male"] = (df["sex"] == "M").astype(int)
+    df["smoker"] = (df["smoker"] == "Yes").astype(int)
+    df["health"] = pd.Categorical(df["health"], categories=HEALTH_ORDER, ordered=True)
+    df["health_score"] = df["health"].cat.codes
+    df["region"] = df["province"].replace(REGION)
+
+    # Candidate engineered features (tested in the model comparison, not all kept).
+    df["bmi_band"] = pd.cut(df["bmi"], bins=[0, 30, 35, 40, 100],
+                            labels=["25-30", "30-35", "35-40", "40+"]).astype(str)
+    df["obese"] = (df["bmi"] >= 30).astype(int)
+    df["severe_obese"] = (df["bmi"] >= 40).astype(int)
+    df["bmi_x_glp1"] = df["bmi"] * df["glp1"]
+    df["age_x_health"] = df["age"] * df["health_score"]
+
+    return df.drop(columns=["usage"], errors="ignore")
+
+
+def load_clean(data_dir: Path):
+    train_raw, test_raw = load_raw(data_dir)
+    train, test = clean(train_raw), clean(test_raw)
+
+    assert train.drop(columns="death_flag").isna().sum().sum() == 0, "missing values left in train"
+    assert test.isna().sum().sum() == 0, "missing values left in test"
+    assert len(test) == len(test_raw), "test rows were lost"
+    return train, test
