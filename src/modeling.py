@@ -11,14 +11,18 @@ from sklearn.model_selection import RepeatedStratifiedKFold
 from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import OneHotEncoder, StandardScaler
 
-SEED = 42
+SEED = 42  # fixed so every run gives the same folds and results
+# With only 162 deaths, one 80/20 split would hold ~32 deaths and the score would jump around.
+# 5-fold CV lets every row be tested once; repeating it 3 times with new shuffles steadies it further.
 N_SPLITS, N_REPEATS = 5, 3
 
-# Final model: 7 predictors.
+# Final model: 7 predictors (face amount and region were dropped by the add-one test).
 BASE_NUMERIC = ["age", "bmi", "smoker", "male", "glp1", "glp1_years"]
 BASE_CATEGORICAL = ["health"]
 
 
+# A Spec is just a recipe for one candidate model: its name, which columns it uses,
+# and which algorithm. One CV function can then score every candidate the same way.
 @dataclass
 class Spec:
     name: str
@@ -32,6 +36,10 @@ class Spec:
 
 
 def make_logreg(spec: Spec):
+    # Pipeline = steps that run identically in CV and on test:
+    #  - StandardScaler puts numbers on one scale (age in years vs BMI), so coefficients are comparable.
+    #  - OneHotEncoder turns categories into 0/1 columns (health = Fair -> health_Fair = 1).
+    #  - LogisticRegression: standard actuarial model for yes/no outcomes, interpretable coefficients.
     transformers = [("num", StandardScaler(), spec.numeric)]
     if spec.categorical:
         transformers.append(("cat", OneHotEncoder(handle_unknown="ignore"), spec.categorical))
@@ -40,7 +48,9 @@ def make_logreg(spec: Spec):
 
 
 def make_gb():
-    # Kept shallow and heavily regularised: there are only 162 deaths to learn from.
+    # Gradient boosting: many small trees, each fixing the previous ones' mistakes. It finds
+    # interactions automatically, but overfits easily with only 162 deaths, so it is kept
+    # cautious: small trees, small steps, at least 50 people per leaf. Trees need no scaling.
     return HistGradientBoostingClassifier(
         max_depth=3, learning_rate=0.05, max_iter=200, min_samples_leaf=50,
         l2_regularization=1.0, categorical_features="from_dtype", random_state=SEED,
@@ -63,7 +73,7 @@ def _fit_predict(spec: Spec, X_tr, y_tr, X_va):
     if spec.kind == "gb":
         return p_gb
     p_lr = make_logreg(Spec("lr", BASE_NUMERIC, BASE_CATEGORICAL)).fit(X_tr, y_tr).predict_proba(X_va)[:, 1]
-    return (p_lr + p_gb) / 2  # blend
+    return (p_lr + p_gb) / 2  # blend: averaging two models can cancel part of their errors
 
 
 def cross_validate(spec: Spec, df: pd.DataFrame, y: pd.Series):
@@ -71,8 +81,10 @@ def cross_validate(spec: Spec, df: pd.DataFrame, y: pd.Series):
 
     Returns per-fold AUC / log loss and the out-of-fold predictions from the first repeat.
     """
+    # "Stratified" = each fold keeps the same 1.6% share of deaths.
     cv = RepeatedStratifiedKFold(n_splits=N_SPLITS, n_repeats=N_REPEATS, random_state=SEED)
     aucs, losses = [], []
+    # Train on 4 folds, score on the held-out fold, 15 times in total.
     oof = np.zeros(len(y))
     for i, (tr, va) in enumerate(cv.split(df, y)):
         p = _fit_predict(spec, df.iloc[tr], y.iloc[tr], df.iloc[va])
@@ -92,6 +104,7 @@ def baseline_logloss(y: pd.Series) -> float:
 
 
 def candidate_specs():
+    # Simpler baselines, the final model, add-one tests, feature ideas, and alternative algorithms.
     base = Spec("Final model (7 predictors)", BASE_NUMERIC, BASE_CATEGORICAL)
     no_bmi = [c for c in BASE_NUMERIC if c != "bmi"]
     return [
@@ -113,6 +126,7 @@ def candidate_specs():
 def fit_final(train: pd.DataFrame, y: pd.Series):
     spec = Spec("final", BASE_NUMERIC, BASE_CATEGORICAL)
     model = make_logreg(spec).fit(train[spec.features], y)
+    # Pair each coefficient with its column name, e.g. "num__age" -> "age".
     names = [n.split("__", 1)[1] for n in model[0].get_feature_names_out()]
     coefs = pd.Series(model[-1].coef_[0], index=names).sort_values()
     return model, spec, coefs

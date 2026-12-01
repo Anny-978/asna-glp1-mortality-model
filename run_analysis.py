@@ -44,11 +44,15 @@ def main():
         d.mkdir(parents=True, exist_ok=True)
 
     # 1. Data -------------------------------------------------------------------------------
+    # Load both files and clean them with the same function (see src/data.py).
+    # y is the target: 1 = died within 5 years. Only ~1.6% are 1s, an imbalanced target.
     train, test = load_clean(args.data_dir)
     y = train["death_flag"]
     print(f"train {train.shape}, test {test.shape}, deaths {y.sum()} ({y.mean():.2%})")
 
     # 2. Exploration ------------------------------------------------------------------------
+    # Death rate by each risk factor, plus the GLP-1 check: users look riskier overall,
+    # but they are also older/heavier/sicker, so we compare within health groups.
     t = explore(train)
     plots.bar_rates(t["age"], "Death rate rises steeply with age", "Age band", fig_dir / "death_rate_by_age.png")
     plots.bar_rates(t["health"], "Death rate by self-reported health status", "Health status",
@@ -57,7 +61,12 @@ def main():
     plots.glp1_confounding(t["glp1_within_health"], t["glp1"], fig_dir / "glp1_confounding.png")
 
     # 3. Model comparison -------------------------------------------------------------------
+    # Benchmark first: predict the average death rate for everyone. A real model must beat it.
     baseline = baseline_logloss(y)
+
+    # Score every candidate on the same CV folds. AUC = ranking ability (higher is better),
+    # log loss = accuracy of the probabilities (lower is better). oof holds out-of-fold
+    # predictions (each row predicted by a model that never saw it), used for ROC/calibration.
     rows, oof = {}, {}
     for spec in candidate_specs():
         aucs, losses, p = cross_validate(spec, train, y)
@@ -70,6 +79,8 @@ def main():
     for c in ["AUC", "AUC sd", "Log loss", "Log loss sd"]:
         results[c] = results[c].astype(float)
 
+    # Add-one test: does adding face amount or region to the final model help?
+    # Negative Δ AUC and positive Δ log loss mean the variable makes things worse -> drop it.
     final_name = "Final model (7 predictors)"
     final = results.loc[final_name]
     add_one = pd.DataFrame({
@@ -80,12 +91,17 @@ def main():
     plots.model_comparison(results, baseline, fig_dir / "model_comparison.png")
     plots.roc(y, {final_name: oof[final_name], "Gradient boosting": oof["Gradient boosting"],
                   "Health status only": oof["Health status only"]}, fig_dir / "roc_curve.png")
+    # Calibration check: within each decile of predicted risk, does predicted ≈ actual death rate?
     plots.calibration(y, oof[final_name], fig_dir / "calibration.png")
 
     # 4. Final model ------------------------------------------------------------------------
+    # CV was only for choosing the model. Now retrain on ALL of train so it sees all 162 deaths.
+    # Coefficients: positive = raises death risk, negative = lowers it. Inputs are standardised,
+    # so sizes are comparable. A near-zero GLP-1 coefficient = no harm once we adjust for risk.
     model, spec, coefs = fit_final(train, y)
     plots.coefficients(coefs, fig_dir / "coefficients.png")
 
+    # Convert to odds ratios per real unit (e.g. per extra year of age): exp(coef / std dev).
     scale = pd.Series(model[0].named_transformers_["num"].scale_, index=BASE_NUMERIC)
     odds = pd.DataFrame({"coef (standardised)": coefs})
     # Odds ratios only for numeric/binary inputs; health is one-hot without a reference level,
@@ -96,11 +112,14 @@ def main():
                      "smoker": "smoker vs not", "male": "male vs female", "glp1": "user vs non-user"}
                     .get(n, "health level (compare levels with each other)") for n in coefs.index]
 
+    # Predict test: column 1 of predict_proba = probability of death. The mean should be close
+    # to the train death rate (~1.6%); if not, something went wrong.
     pred = model.predict_proba(test[spec.features])[:, 1]
     pd.DataFrame({"ID": test["id"], "Death Flag": pred}).to_csv(out_dir / "submission.csv", index=False)
     plots.test_distribution(pred, y.mean(), fig_dir / "test_predictions_distribution.png")
 
     # 5. Write results ----------------------------------------------------------------------
+    # Headline numbers -> results/summary.json; every table -> results/metrics.md.
     summary = {
         "n_train": int(len(train)), "n_test": int(len(test)), "deaths": int(y.sum()),
         "death_rate": round(float(y.mean()), 4),
